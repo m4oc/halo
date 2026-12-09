@@ -75,12 +75,14 @@ that reads each mode-specific knob. `PreprocessingConfig` also refuses `--pack_s
 
 Over-length rows are dropped in `chat` and `--is_vlm` mode. `--mode text` instead
 truncates each document to `--max_length` (reserving the last slot for the appended EOS), unless
-`--pack_sequences` is set.
+`--pack_sequences` is set. It tokenizes in one batched map, one tokenizer call per batch, which drops
+documents with empty text itself, so no rejection filter pass follows.
 
 If dropping empties a split the script raises and names the usual cause: a wrong
 `--conversation_field`, or an `--assistant_message_template` that does not match the rendered
-assistant turn. The same two causes are caught again after the label bake, where a probe of the first
-and last 64 rows raises when every label is `-100`.
+assistant turn (in `--mode text`, a wrong `--text_field` or a corpus of empty documents). The chat
+causes are caught again after the label bake, where a probe of the first and last 64 rows raises when
+every label is `-100`.
 
 `--tokenizer_backend gigatoken`, from the optional extra `halo[gigatoken]`, encodes text to ids with the [gigatoken](https://github.com/marcelroed/gigatoken) Rust encoder, while chat templating and decoding stay on the model's tokenizer (`halo/model_loading/tokenizer_backend.py`). Tokenization ran about 6× faster on UltraChat 200K with Qwen3-0.6B. Token IDs are verified against the HF tokenizer at startup, and any divergence raises. VLM mode swaps the processor's inner tokenizer the same way, but image processing dominates there, so the gain is small. Training takes the same choice through its own `tokenizer_backend` field ([Configuration Reference](../reference/configuration-reference.md#commonscriptarguments)).
 

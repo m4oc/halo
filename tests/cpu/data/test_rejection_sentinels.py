@@ -11,6 +11,7 @@ from halo.configs.grpo_online import OnlineGRPOScriptArguments
 from halo.data.pipeline.coordinated_map import coordinated_map_and_filter
 from halo.data.pipeline.rejected_rows import blank_conversation, build_rejection_row, is_valid_example
 from halo.data.pipeline.text_rows import build_chat_row_processor
+from halo.data.preprocessed import tokenization
 from halo.data.preprocessed.metadata import PreprocessingConfig
 from halo.data.preprocessed.tokenization import tokenize_dataset, tokenize_vlm_dataset
 from halo.data.turn_markers import resolve_eos_token_ids
@@ -38,6 +39,9 @@ class _WordTokenizer:
         return self.vocab_size
 
     def __call__(self, text, add_special_tokens=True, truncation=False, padding=False, max_length=None, **kwargs):
+        if isinstance(text, list):  # a batch, as HF tokenizers take it
+            rows = [self(one, add_special_tokens, truncation, padding, max_length) for one in text]
+            return {key: [row[key] for row in rows] for key in ("input_ids", "attention_mask")}
         ids = [2 + (i % 97) for i, _ in enumerate(text.split())]
         if truncation and max_length is not None:
             ids = ids[:max_length]
@@ -222,8 +226,8 @@ def test_map_and_filter_survives_all_rejected_writer_batch():
 
 
 def test_tokenize_dataset_text_mode_survives_all_rejected_writer_batch():
-    """The same writer-batch shape through the preprocessing text path, where build_text_row_processor rejects empty
-    documents."""
+    """The same writer-batch shape through the preprocessing text path, whose batched map drops empty documents under
+    pinned features."""
     dataset = Dataset.from_dict({"text": [""] * _NUM_REJECTED + ["a few real words here"] * _NUM_VALID})
     config = PreprocessingConfig(model_name_or_path="fake/model", mode="text", max_length=16, num_proc=2)
 
@@ -232,6 +236,32 @@ def test_tokenize_dataset_text_mode_survives_all_rejected_writer_batch():
     assert len(tokenized) == _NUM_VALID
     for row in tokenized.select(range(0, len(tokenized), 100)):
         assert row["input_ids"] and all(row["attention_mask"])
+
+
+@pytest.mark.parametrize("pack_sequences", [False, True])
+def test_tokenize_dataset_text_mode_batched_rows(pack_sequences, monkeypatch):
+    """Row order kept, empty and missing text dropped inside the map (no rejection filter runs), EOS on every document,
+    truncation to max_length with EOS kept only when unpacked, and int64 columns."""
+
+    def no_filter(*args, **kwargs):
+        raise AssertionError("the text path ran a rejection filter after its map")
+
+    monkeypatch.setattr(tokenization, "coordinated_filter", no_filter)
+    long_text = " ".join(["w"] * 20)
+    dataset = Dataset.from_dict({"text": ["one two three", "", long_text, None, "x"]})
+    config = PreprocessingConfig(
+        model_name_or_path="fake/model", mode="text", max_length=8, pack_sequences=pack_sequences, num_proc=2
+    )
+
+    tokenized = tokenize_dataset(dataset, _WordTokenizer(), config)
+
+    eos = _WordTokenizer.eos_token_id
+    long_ids = [2 + i for i in range(20)]
+    expected = [[2, 3, 4, eos], (long_ids if pack_sequences else long_ids[:7]) + [eos], [2, eos]]
+    assert tokenized["input_ids"] == expected
+    assert tokenized["attention_mask"] == [[1] * len(ids) for ids in expected]
+    assert str(tokenized.features["input_ids"].feature) == "Value('int64')"
+    assert str(tokenized.features["attention_mask"].feature) == "Value('int64')"
 
 
 def test_tokenize_dataset_all_rejected_still_fails_loud():
