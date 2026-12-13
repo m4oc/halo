@@ -12,6 +12,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Best-use tracks: none
 - Team lead: @m4oc
 - Branch of the public fork that holds the final code: tokenize-fast
+- Writeup: https://huggingface.co/spaces/m4oc/halo-tokenize-fast
 
 ## What changed and why
 
